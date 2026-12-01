@@ -33,6 +33,28 @@ Examples:
 
 ### 0a. Setup Review Environment
 
+**Working-tree + parallel-work preflight (HARD GATE — applies to ALL `/staff` invocations):**
+
+```bash
+git fetch --quiet origin
+default_branch=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's@^refs/remotes/origin/@@')
+default_branch="${default_branch:-master}"
+ahead_remote=$(git rev-list --count HEAD..origin/$default_branch 2>/dev/null || echo 0)
+dirty=$(git status --porcelain | wc -l | tr -d ' ')
+```
+
+| Signal | Action |
+|--------|--------|
+| `ahead_remote > 0` | The codebase you're about to analyze is OUT OF DATE. STOP. Pull first, then proceed — analyzing stale code produces stale advice. |
+| `dirty > 0` | Surface in the panel briefing. The panel must analyze the **current working state**, not just committed code — uncommitted changes may be the very thing under review. |
+| Other unmerged feature branches that touch the same files | Note in the briefing. The panel's recommendation may need to account for in-flight work. |
+| All clean | Proceed. |
+
+**If the panel's recommendation includes implementing changes (Phase 5+):**
+1. Re-fetch BEFORE writing any code — `git fetch --quiet`. If origin advanced during the analysis, re-baseline.
+2. Use a feature branch with **incremental commits** — every recommendation gets its own commit. Never accumulate working-tree changes across multiple recommendations.
+3. Never check out away from the branch with a dirty tree (`git stash -u` or commit first). 2026-05-01 incident: an in-flight bolt lost ~2 hours of uncommitted changes during a parallel-session checkout.
+
 **Worktree isolation (recommended for code analysis):** If the problem references specific code files, consider using an isolated worktree to avoid disrupting the main working directory:
 
 - If the problem involves reading/analyzing production code, use `EnterWorktree` for isolation
@@ -47,7 +69,35 @@ ls .ai-dlc.local.yaml 2>/dev/null
 
 If `.ai-dlc.local.yaml` exists, read it for project-specific context that should inform the panel (infrastructure constraints, team topology, deployment model, etc.).
 
-### 0c. Deep Problem Understanding
+### 0c. Classify Work Type Context
+
+Identify the work type to frame the panel's analysis appropriately:
+
+| Work Type | Panel Focus |
+|-----------|-------------|
+| **Feature** | Architecture, approach selection, risk-reward trade-offs |
+| **Enhancement** | Impact on existing system, backward compatibility, scope control |
+| **Bug Fix** | Root cause analysis, fix vs workaround, regression prevention |
+| **Refactoring** | Blast radius, migration strategy, behavioral preservation |
+| **Architectural** | Long-term implications, team scaling, cost at scale |
+
+Include the work type in the Problem Statement so panelists calibrate their analysis depth.
+
+### 0d. Impact Assessment (for code-related problems)
+
+If the problem references specific code files, perform a lightweight impact scan BEFORE the panel convenes:
+
+1. **Grep for consumers** — for each file mentioned, find all importers/callers
+   ```bash
+   grep -rn "import.*[filename]" src/ --include="*.{ts,js,py,go,rs}" 2>/dev/null | head -20
+   ```
+2. **Identify shared contracts** — types, interfaces, or APIs that multiple modules depend on
+3. **Count the blast radius** — how many files are directly and indirectly affected?
+4. **Check test coverage** — are the affected files well-tested?
+
+Produce a brief **Impact Summary** (5-10 lines) to include in the panel briefing. This gives panelists concrete data instead of abstract risk discussion.
+
+### 0e. Deep Problem Understanding
 
 Before convening the panel, deeply understand the problem:
 
@@ -63,6 +113,8 @@ Produce a **Problem Statement** with:
 - Why it matters (impact table with metrics)
 - Root cause chain (A → B → C → D)
 - Constraints that limit the solution space
+- **Work type:** [Feature/Enhancement/Bug Fix/Refactoring/Architectural]
+- **Impact summary:** [blast radius, consumer count, test coverage]
 
 ---
 
@@ -326,7 +378,51 @@ Save the full analysis to `docs/key_findings/YYYYMMDD-HHmm-[Topic-Slug]-Staff-En
 
 ## Findings to Fix
 [Numbered findings — each with File, Lines, Description, Fix]
+
+## F-Tag Graduation Ledger
+[Required — see Phase 6b. One row per F-tagged finding surfaced during the panel.]
 ```
+
+---
+
+## Phase 6b — F-Tag Graduation (HARD GATE — no orphaned F-tags)
+
+Panels routinely surface findings tagged `F1`, `F2`, `F3`… (fix-items, follow-ups, or latent bugs the panel wants tracked). These have a well-documented failure mode: **the finding is named in the panel report, then never lands anywhere — no BACKLOG row, no ticket, no owner.** Six months later someone rediscovers the same bug and re-solves it.
+
+**Rule:** After the panel completes, every F-tagged finding MUST be resolved to one of two dispositions before the panel report is considered final:
+
+| Disposition | What it means | Required artifact |
+|-------------|---------------|-------------------|
+| **(a) Graduated** | Finding becomes a tracked backlog item | New row in `docs/pm/BACKLOG.md` (or project equivalent) with `owner`, `trigger` (what event should surface this), and `effort` (rough size — S/M/L or hours) |
+| **(b) Not-graduating** | Finding is intentionally NOT being tracked | Explicit line in the panel report's F-Tag Graduation Ledger: `F<N>: not-graduating — reason: <one sentence>` |
+
+**No F-tag left orphaned.** If a finding appears in the panel discussion or Findings-to-Fix section with an F-tag, it must appear in the graduation ledger with disposition (a) or (b). A panel report that ships with unresolved F-tags fails this gate.
+
+### F-Tag Graduation Ledger template
+
+Include this table in every panel report (empty is fine if the panel surfaced no F-tags):
+
+```markdown
+## F-Tag Graduation Ledger
+
+| F-tag | Finding (one line) | Disposition | Backlog row / Reason |
+|-------|--------------------|-------------|----------------------|
+| F1 | [what the panel found] | graduated | `BACKLOG.md` → "[row title]" (owner: @name, trigger: <event>, effort: S) |
+| F2 | [what the panel found] | not-graduating | reason: [one-sentence why — e.g., "duplicate of F1", "already handled by <PR/commit>", "cost-of-fix > cost-of-leaving"] |
+| F3 | ... | graduated | ... |
+```
+
+### Enforcement checklist (run before closing the panel session)
+
+1. Grep the panel report for `F\d+` — enumerate every F-tag that appears.
+2. For each F-tag, confirm it appears in the F-Tag Graduation Ledger.
+3. For each `graduated` row: confirm the `BACKLOG.md` row exists (or was appended in the same session).
+4. For each `not-graduating` row: confirm the reason is present and non-empty.
+5. If any F-tag is missing from the ledger, the panel is NOT done — add the row(s) before shipping the report.
+
+### Why this exists
+
+Historical pattern (pre-2026-09): panel reports surfaced N F-tags, the top 1-2 were addressed inline, the rest were quietly dropped. When those findings resurfaced months later they were re-analyzed from scratch. The graduation gate closes this leak — every panel-surfaced concern either becomes tracked work or a documented deliberate no-op.
 
 ---
 

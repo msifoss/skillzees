@@ -2,3 +2,6 @@
 *.swp
 *.swo
 *~
+
+# Operator-local audit database (rule 11 disposition, 2026-12-01)
+.audit.db
